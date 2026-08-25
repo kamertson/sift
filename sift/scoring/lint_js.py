@@ -9,11 +9,14 @@ from pathlib import Path
 
 from sift.extract import Chunk
 from sift.scoring.base import Scorer
+from sift.scoring.eslint_bin import ESLINT_BIN, REPO_ROOT, require_eslint_bin
 
 # Each violation knocks this many points off a perfect 100 baseline.
 _POINTS_PER_VIOLATION = 10.0
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_ESLINT_BIN = _REPO_ROOT / "node_modules" / ".bin" / "eslint"
+
+# Re-export for tests that patch/check the binary path.
+_ESLINT_BIN = ESLINT_BIN
+_REPO_ROOT = REPO_ROOT
 
 
 class JsLintScorer(Scorer):
@@ -64,7 +67,7 @@ class JsLintScorer(Scorer):
         Raises:
             RuntimeError: If the pinned local ESLint binary is not installed.
         """
-        eslint = _require_eslint_bin()
+        eslint = require_eslint_bin()
         self._violation_lines_by_file[relative_path] = self._run_eslint_get_lines(
             eslint, file_path
         )
@@ -93,7 +96,7 @@ class JsLintScorer(Scorer):
             check=False,
             capture_output=True,
             text=True,
-            cwd=_REPO_ROOT,
+            cwd=REPO_ROOT,
         )
         return self._parse_file_results(result.stdout)
 
@@ -103,12 +106,12 @@ class JsLintScorer(Scorer):
         Less accurate (prone to false-positive undefined-name violations)
         but keeps the scorer usable when no file has been primed.
         """
-        eslint = _require_eslint_bin()
+        eslint = require_eslint_bin()
         suffix = Path(chunk.file).suffix.lower()
         if suffix not in {".js", ".jsx", ".ts", ".tsx"}:
             suffix = ".js"
 
-        with tempfile.TemporaryDirectory(prefix="sift-eslint-", dir=_REPO_ROOT) as tmp:
+        with tempfile.TemporaryDirectory(prefix="sift-eslint-", dir=REPO_ROOT) as tmp:
             path = Path(tmp) / f"chunk{suffix}"
             path.write_text(chunk.code, encoding="utf-8")
             result = subprocess.run(
@@ -121,7 +124,7 @@ class JsLintScorer(Scorer):
                 check=False,
                 capture_output=True,
                 text=True,
-                cwd=_REPO_ROOT,
+                cwd=REPO_ROOT,
             )
         return len(self._parse_file_results(result.stdout))
 
@@ -151,13 +154,3 @@ class JsLintScorer(Scorer):
                 if isinstance(line, int):
                     lines.append(line)
         return lines
-
-
-def _require_eslint_bin() -> Path:
-    """Return the pinned ESLint binary path or raise with install instructions."""
-    if not _ESLINT_BIN.is_file():
-        raise RuntimeError(
-            "ESLint is not installed. Run `npm install` in the Sift repository root "
-            f"to install the pinned ESLint version expected at {_ESLINT_BIN}."
-        )
-    return _ESLINT_BIN

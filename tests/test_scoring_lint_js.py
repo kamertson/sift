@@ -9,19 +9,14 @@ import pytest
 
 from sift.extract import Chunk
 from sift.language import extract_chunks_for_file
-from sift.scoring.lint_js import JsLintScorer, _ESLINT_BIN, _REPO_ROOT
+from sift.scoring.eslint_bin import ESLINT_BIN, REPO_ROOT
+from sift.scoring.lint_js import JsLintScorer
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "lint_js"
-MISSING_ESLINT = _REPO_ROOT / "node_modules" / ".bin" / "eslint-does-not-exist"
+MISSING_ESLINT = REPO_ROOT / "node_modules" / ".bin" / "eslint-does-not-exist"
 
 
-@pytest.fixture(scope="module")
-def eslint_available() -> bool:
-    """Skip integration tests when the pinned ESLint binary is not installed."""
-    return _ESLINT_BIN.is_file()
-
-
-@pytest.mark.skipif(not _ESLINT_BIN.is_file(), reason="ESLint not installed (run npm install)")
+@pytest.mark.skipif(not ESLINT_BIN.is_file(), reason="ESLint not installed (run npm install)")
 def test_prime_file_attributes_violations_to_chunk_line_ranges() -> None:
     """Violations in a chunk's line range reduce its score; clean chunks stay at 100."""
     path = FIXTURES / "violations.js"
@@ -38,7 +33,7 @@ def test_prime_file_attributes_violations_to_chunk_line_ranges() -> None:
     assert dirty_score < 100.0
 
 
-@pytest.mark.skipif(not _ESLINT_BIN.is_file(), reason="ESLint not installed (run npm install)")
+@pytest.mark.skipif(not ESLINT_BIN.is_file(), reason="ESLint not installed (run npm install)")
 def test_prime_file_deducts_ten_points_per_violation() -> None:
     """Each violation in a chunk's line range costs 10 points off a 100 baseline."""
     path = FIXTURES / "violations.js"
@@ -51,7 +46,7 @@ def test_prime_file_deducts_ten_points_per_violation() -> None:
     assert scorer.score(dirty_chunk) == 90.0
 
 
-@pytest.mark.skipif(not _ESLINT_BIN.is_file(), reason="ESLint not installed (run npm install)")
+@pytest.mark.skipif(not ESLINT_BIN.is_file(), reason="ESLint not installed (run npm install)")
 def test_isolated_fallback_scores_without_prime_file() -> None:
     """Isolated-snippet fallback works for unit tests without a prior prime_file()."""
     chunk = Chunk(
@@ -74,7 +69,7 @@ def test_prime_file_raises_when_eslint_binary_missing(tmp_path: Path) -> None:
     fake_file.write_text("function noop() {}\n", encoding="utf-8")
 
     scorer = JsLintScorer()
-    with patch("sift.scoring.lint_js._ESLINT_BIN", MISSING_ESLINT):
+    with patch("sift.scoring.eslint_bin.ESLINT_BIN", MISSING_ESLINT):
         with pytest.raises(RuntimeError, match="npm install"):
             scorer.prime_file(fake_file, "sample.js")
 
@@ -90,18 +85,18 @@ def test_isolated_fallback_raises_when_eslint_binary_missing() -> None:
     )
     scorer = JsLintScorer()
 
-    with patch("sift.scoring.lint_js._ESLINT_BIN", MISSING_ESLINT):
+    with patch("sift.scoring.eslint_bin.ESLINT_BIN", MISSING_ESLINT):
         with pytest.raises(RuntimeError, match="npm install"):
             scorer.score(chunk)
 
 
-@pytest.mark.skipif(not _ESLINT_BIN.is_file(), reason="ESLint not installed (run npm install)")
+@pytest.mark.skipif(not ESLINT_BIN.is_file(), reason="ESLint not installed (run npm install)")
 def test_scorer_name_matches_python_lint_scorer() -> None:
     """JsLintScorer uses the same signal name for uniform report.json schema."""
     assert JsLintScorer().name == "lint"
 
 
-@pytest.mark.skipif(not _ESLINT_BIN.is_file(), reason="ESLint not installed (run npm install)")
+@pytest.mark.skipif(not ESLINT_BIN.is_file(), reason="ESLint not installed (run npm install)")
 def test_prime_file_works_on_typescript_fixture() -> None:
     """TypeScript files lint via typescript-eslint without type-checked rules."""
     ts_fixture = FIXTURES / "clean.ts"
