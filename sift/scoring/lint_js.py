@@ -13,6 +13,7 @@ from sift.scoring.eslint_bin import ESLINT_BIN, REPO_ROOT, require_eslint_bin
 
 # Each violation knocks this many points off a perfect 100 baseline.
 _POINTS_PER_VIOLATION = 10.0
+_LINT_CONFIG = REPO_ROOT / "eslint.config.js"
 
 # Re-export for tests that patch/check the binary path.
 _ESLINT_BIN = ESLINT_BIN
@@ -89,14 +90,16 @@ class JsLintScorer(Scorer):
         result = subprocess.run(
             [
                 str(eslint),
+                "--config",
+                str(_LINT_CONFIG),
                 "--format",
                 "json",
-                str(path),
+                path.name,
             ],
             check=False,
             capture_output=True,
             text=True,
-            cwd=REPO_ROOT,
+            cwd=path.parent,
         )
         return self._parse_file_results(result.stdout)
 
@@ -117,6 +120,8 @@ class JsLintScorer(Scorer):
             result = subprocess.run(
                 [
                     str(eslint),
+                    "--config",
+                    str(_LINT_CONFIG),
                     "--format",
                     "json",
                     str(path),

@@ -95,12 +95,12 @@ class JsComplexityScorer(Scorer):
                 str(_COMPLEXITY_CONFIG),
                 "--format",
                 "json",
-                str(path),
+                path.name,
             ],
             check=False,
             capture_output=True,
             text=True,
-            cwd=REPO_ROOT,
+            cwd=path.parent,
         )
         return self._parse_complexity_results(result.stdout)
 

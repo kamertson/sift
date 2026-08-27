@@ -13,8 +13,11 @@ from sift.ingest import ingest
 from sift.language import extract_chunks_for_file
 from sift.output import scored_chunk_from_scores, write_outputs
 from sift.scoring import ComplexityScorer, LintScorer, aggregate_scores
+from sift.scoring.complexity_js import JsComplexityScorer
+from sift.scoring.lint_js import JsLintScorer
 
 _LANGUAGE_CHOICES = ("python", "javascript", "typescript")
+_JS_TS_SUFFIXES = frozenset({".js", ".jsx", ".ts", ".tsx"})
 
 
 def _parse_languages(
@@ -40,7 +43,7 @@ def _parse_languages(
 @click.group()
 @click.version_option(__version__, prog_name="sift")
 def main() -> None:
-    """Sift — score Python functions and curate ranked fine-tuning datasets."""
+    """Sift — score Python and JavaScript/TypeScript functions and curate ranked datasets."""
 
 
 @main.command("scan")
@@ -70,9 +73,8 @@ def main() -> None:
     show_default=True,
     callback=_parse_languages,
     help=(
-        "Languages to extract (repeatable or comma-separated): "
-        "python, javascript, typescript. JS/TS chunks are extracted but not "
-        "scored until language-specific scorers exist."
+        "Languages to extract and score (repeatable or comma-separated): "
+        "python, javascript, typescript."
     ),
 )
 def scan(path: Path, output_dir: Path, include_tests: bool, languages: set[str]) -> None:
@@ -80,29 +82,36 @@ def scan(path: Path, output_dir: Path, include_tests: bool, languages: set[str])
     root, source_files = ingest(path, languages=languages)
     click.echo(f"Scanning {root} ({len(source_files)} source file(s))...")
 
-    scorers = [ComplexityScorer(), LintScorer()]
-    lint_scorer = next(s for s in scorers if isinstance(s, LintScorer))
+    python_scorers = [ComplexityScorer(), LintScorer()]
+    js_scorers = [JsComplexityScorer(), JsLintScorer()]
+    python_lint_scorer = next(s for s in python_scorers if isinstance(s, LintScorer))
+    js_lint_scorer = next(s for s in js_scorers if isinstance(s, JsLintScorer))
+    js_complexity_scorer = next(s for s in js_scorers if isinstance(s, JsComplexityScorer))
+
     scored = []
     excluded_test_chunks = 0
-    unscored_language_chunks = 0
 
     for file_path in source_files:
         relative = str(file_path.relative_to(root))
-        is_python = file_path.suffix.lower() == ".py"
+        suffix = file_path.suffix.lower()
 
-        # Python-only scorers (radon/ruff) must not see JS/TS — they would
-        # silently return garbage scores rather than failing loudly.
-        if is_python:
-            lint_scorer.prime_file(file_path, relative)
+        if suffix == ".py":
+            # Python-only scorers (radon/ruff) must not see JS/TS.
+            python_lint_scorer.prime_file(file_path, relative)
+            file_scorers = python_scorers
+        elif suffix in _JS_TS_SUFFIXES:
+            # JS/TS scorers require npm install; let RuntimeError propagate.
+            js_lint_scorer.prime_file(file_path, relative)
+            js_complexity_scorer.prime_file(file_path, relative)
+            file_scorers = js_scorers
+        else:
+            continue
 
         for chunk in extract_chunks_for_file(file_path, relative_to=root):
-            if not is_python:
-                unscored_language_chunks += 1
-                continue
             if not include_tests and is_test_chunk(chunk):
                 excluded_test_chunks += 1
                 continue
-            scores = aggregate_scores(chunk, scorers)
+            scores = aggregate_scores(chunk, file_scorers)
             scored.append(scored_chunk_from_scores(chunk, scores))
 
     scored.sort(key=lambda item: item.final_score, reverse=True)
@@ -110,15 +119,9 @@ def scan(path: Path, output_dir: Path, include_tests: bool, languages: set[str])
         scored,
         output_dir,
         test_chunks_excluded=excluded_test_chunks,
-        unscored_language_chunks=unscored_language_chunks,
     )
 
     click.echo(f"Scored {len(scored)} chunk(s).")
-    if unscored_language_chunks:
-        click.echo(
-            f"Extracted but not yet scored: {unscored_language_chunks} JS/TS "
-            "chunk(s) (no JS scorers yet)."
-        )
     click.echo(f"Wrote {dataset_path}")
     click.echo(f"Wrote {report_path}")
 

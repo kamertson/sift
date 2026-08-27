@@ -1,4 +1,4 @@
-"""Tests for report fields related to excluded / unscored chunks."""
+"""Tests for report fields related to excluded test chunks."""
 
 from __future__ import annotations
 
@@ -47,22 +47,12 @@ def test_reasons_for_low_score_large_sample_message() -> None:
     ]
 
 
-def test_build_report_includes_unscored_language_chunks_default_zero() -> None:
-    report = build_report([_make_scored_chunk()])
-
-    assert report["unscored_language_chunks"] == 0
-    assert report["test_chunks_excluded"] == 0
-
-
-def test_build_report_tracks_unscored_language_chunks() -> None:
+def test_build_report_tracks_test_chunks_excluded() -> None:
     report = build_report(
         [_make_scored_chunk(), _make_scored_chunk(final_score=70.0)],
         test_chunks_excluded=1,
-        unscored_language_chunks=3,
     )
 
     assert report["total_chunks"] == 2
     assert report["test_chunks_excluded"] == 1
-    assert report["unscored_language_chunks"] == 3
-    # 2 scored + 1 test + 3 unscored language = 6 extracted
-    assert report["test_chunk_ratio"] == round(1 / 6, 3)
+    assert report["test_chunk_ratio"] == round(1 / 3, 3)
