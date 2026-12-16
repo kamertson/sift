@@ -12,10 +12,14 @@ from click.testing import CliRunner
 
 from sift.cli import main
 from sift.extract import Chunk
+from sift.scoring.complexity_go import GoComplexityScorer
 from sift.scoring.eslint_bin import ESLINT_BIN, REPO_ROOT
+from sift.scoring.go_bin import go_tools_available
+from sift.scoring.lint_go import GoLintScorer
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "sample_repo_mixed"
 MISSING_ESLINT = REPO_ROOT / "node_modules" / ".bin" / "eslint-does-not-exist"
+GO_TOOLS = go_tools_available()
 
 
 def test_scan_default_python_only_scores_python_only(tmp_path: Path) -> None:
@@ -168,3 +172,102 @@ def test_scan_js_fails_loudly_when_eslint_missing(tmp_path: Path) -> None:
 
     assert result.exit_code != 0
     assert "npm install" in str(result.exception)
+
+
+@pytest.mark.skipif(not GO_TOOLS, reason="Go tools not installed (see README)")
+def test_scan_routes_go_scorers_by_language(tmp_path: Path) -> None:
+    """Go scorers score .go chunks only; Python/JS scorers never see Go chunks."""
+    repo = tmp_path / "mixed"
+    shutil.copytree(FIXTURES, repo)
+    out = tmp_path / "out"
+
+    scored_by_language: list[tuple[str, set[str]]] = []
+    go_lint_primed: list[Path] = []
+    go_complexity_primed: list[str] = []
+
+    real_aggregate = __import__("sift.scoring", fromlist=["aggregate_scores"]).aggregate_scores
+    real_go_lint_prime = GoLintScorer.prime_package
+    real_go_cc_prime = GoComplexityScorer.prime_file
+
+    def tracking_aggregate(chunk: Chunk, scorers, weights=None):
+        scorer_names = {type(s).__name__ for s in scorers}
+        scored_by_language.append((chunk.file, scorer_names))
+        if chunk.file.endswith(".go"):
+            assert scorer_names == {"GoComplexityScorer", "GoLintScorer"}, (
+                f"Go chunk got wrong scorers: {scorer_names}"
+            )
+        else:
+            raise AssertionError(f"unexpected chunk file in go-only scan: {chunk.file}")
+        return real_aggregate(chunk, scorers, weights)
+
+    with (
+        patch("sift.cli.aggregate_scores", side_effect=tracking_aggregate) as mock_aggregate,
+        patch.object(GoLintScorer, "prime_package", autospec=True) as mock_go_lint_prime,
+        patch.object(GoComplexityScorer, "prime_file", autospec=True) as mock_go_cc_prime,
+    ):
+        def tracking_go_lint_prime(self, package_dir: Path, scan_root: Path, package_files):
+            go_lint_primed.append(package_dir)
+            assert all(str(path).endswith(".go") for path in package_files)
+            return real_go_lint_prime(self, package_dir, scan_root, package_files)
+
+        def tracking_go_cc_prime(self, file_path: Path, relative_path: str) -> None:
+            go_complexity_primed.append(relative_path)
+            assert str(file_path).endswith(".go")
+            return real_go_cc_prime(self, file_path, relative_path)
+
+        mock_go_lint_prime.side_effect = tracking_go_lint_prime
+        mock_go_cc_prime.side_effect = tracking_go_cc_prime
+
+        result = CliRunner().invoke(
+            main,
+            ["scan", str(repo), "-o", str(out), "--languages", "go"],
+        )
+
+    assert result.exit_code == 0, result.output
+    assert mock_aggregate.call_count == 1
+    assert len(go_lint_primed) == 1
+    assert go_complexity_primed == ["math_utils.go"]
+
+
+@pytest.mark.skipif(not GO_TOOLS, reason="Go tools not installed (see README)")
+def test_scan_scores_go_chunks_in_ranked_dataset(tmp_path: Path) -> None:
+    """Go-only scan end-to-end: chunks land in dataset.jsonl with real scores."""
+    repo = tmp_path / "mixed"
+    shutil.copytree(FIXTURES, repo)
+    out = tmp_path / "out"
+
+    result = CliRunner().invoke(main, ["scan", str(repo), "-o", str(out), "--languages", "go"])
+
+    assert result.exit_code == 0, result.output
+    assert "Scored 1 chunk(s)." in result.output
+
+    records = [
+        json.loads(line)
+        for line in (out / "dataset.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(records) == 1
+    assert records[0]["file"].endswith(".go")
+    assert records[0]["function_name"] == "triple"
+    assert 0.0 <= records[0]["complexity_score"] <= 100.0
+    assert 0.0 <= records[0]["lint_score"] <= 100.0
+    assert 0.0 <= records[0]["final_score"] <= 100.0
+
+
+def test_scan_go_fails_loudly_when_golangci_lint_missing(tmp_path: Path) -> None:
+    """Missing golangci-lint must abort the scan with install instructions."""
+    repo = tmp_path / "mixed"
+    shutil.copytree(FIXTURES, repo)
+    out = tmp_path / "out"
+
+    with patch(
+        "sift.scoring.lint_go.require_golangci_lint_bin",
+        side_effect=RuntimeError("go install github.com/golangci/golangci-lint/..."),
+    ):
+        result = CliRunner().invoke(
+            main,
+            ["scan", str(repo), "-o", str(out), "--languages", "go"],
+        )
+
+    assert result.exit_code != 0
+    assert "go install" in str(result.exception)

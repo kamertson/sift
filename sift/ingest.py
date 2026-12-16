@@ -40,8 +40,10 @@ def ingest(path: str | Path, languages: set[str] | None = None) -> tuple[Path, l
     set, skips common junk directories, and respects ``.gitignore`` patterns
     when present.
 
-    If *path* points at a git working tree, files reported by ``git ls-files``
-    are preferred (already gitignore-aware). Otherwise a filesystem walk with
+    If *path* points at a git working tree, tracked files from ``git ls-files``
+    are combined with untracked, non-ignored files from
+    ``git ls-files -o --exclude-standard`` (repo ``.gitignore`` files, info
+    excludes, and ``core.excludesFile``). Otherwise a filesystem walk with
     local ``.gitignore`` matching is used.
 
     Args:
@@ -70,15 +72,17 @@ def ingest(path: str | Path, languages: set[str] | None = None) -> tuple[Path, l
 
 
 def _ingest_via_git(root: Path, suffixes: set[str]) -> list[Path]:
-    """List tracked files matching *suffixes* via GitPython."""
+    """List tracked and untracked non-ignored files matching *suffixes*."""
     repo = Repo(root, search_parent_directories=True)
     # Ensure we only return files under the requested root even if Repo
     # discovered a parent git directory.
     repo_root = Path(repo.working_tree_dir or root).resolve()
 
-    # Tracked files only — matches what gitignore would leave visible.
     patterns = [f"*{suffix}" for suffix in sorted(suffixes)]
-    relative_paths = repo.git.ls_files("--", *patterns).splitlines()
+    tracked = repo.git.ls_files("--", *patterns).splitlines()
+    # --exclude-standard applies .gitignore, .git/info/exclude, and core.excludesFile.
+    untracked = repo.git.ls_files("-o", "--exclude-standard", "--", *patterns).splitlines()
+    relative_paths = list(dict.fromkeys([*tracked, *untracked]))
     files: list[Path] = []
     for rel in relative_paths:
         if not rel:
@@ -185,6 +189,7 @@ def _language_suffixes(languages: set[str] | None) -> set[str]:
         "python": {".py"},
         "javascript": {".js", ".jsx"},
         "typescript": {".ts", ".tsx"},
+        "go": {".go"},
     }
     for language in requested:
         suffixes.update(mapping.get(language, set()))

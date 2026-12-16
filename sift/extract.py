@@ -39,6 +39,8 @@ def is_test_chunk(chunk: Chunk) -> bool:
         return True
     if basename.startswith("test_") or basename.endswith("_test.py"):
         return True
+    if basename.endswith("_test.go"):
+        return True
 
     function_name = chunk.function_name
     if function_name.startswith("test_"):

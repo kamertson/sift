@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from pathlib import Path
 
 import click
@@ -13,10 +14,12 @@ from sift.ingest import ingest
 from sift.language import extract_chunks_for_file
 from sift.output import scored_chunk_from_scores, write_outputs
 from sift.scoring import ComplexityScorer, LintScorer, aggregate_scores
+from sift.scoring.complexity_go import GoComplexityScorer
 from sift.scoring.complexity_js import JsComplexityScorer
+from sift.scoring.lint_go import GoLintScorer
 from sift.scoring.lint_js import JsLintScorer
 
-_LANGUAGE_CHOICES = ("python", "javascript", "typescript")
+_LANGUAGE_CHOICES = ("python", "javascript", "typescript", "go")
 _JS_TS_SUFFIXES = frozenset({".js", ".jsx", ".ts", ".tsx"})
 
 
@@ -43,7 +46,7 @@ def _parse_languages(
 @click.group()
 @click.version_option(__version__, prog_name="sift")
 def main() -> None:
-    """Sift — score Python and JavaScript/TypeScript functions and curate ranked datasets."""
+    """Sift — score Python, JavaScript/TypeScript, and Go functions and curate ranked datasets."""
 
 
 @main.command("scan")
@@ -74,7 +77,7 @@ def main() -> None:
     callback=_parse_languages,
     help=(
         "Languages to extract and score (repeatable or comma-separated): "
-        "python, javascript, typescript."
+        "python, javascript, typescript, go."
     ),
 )
 def scan(path: Path, output_dir: Path, include_tests: bool, languages: set[str]) -> None:
@@ -84,9 +87,21 @@ def scan(path: Path, output_dir: Path, include_tests: bool, languages: set[str])
 
     python_scorers = [ComplexityScorer(), LintScorer()]
     js_scorers = [JsComplexityScorer(), JsLintScorer()]
+    go_scorers = [GoComplexityScorer(), GoLintScorer()]
     python_lint_scorer = next(s for s in python_scorers if isinstance(s, LintScorer))
     js_lint_scorer = next(s for s in js_scorers if isinstance(s, JsLintScorer))
     js_complexity_scorer = next(s for s in js_scorers if isinstance(s, JsComplexityScorer))
+    go_lint_scorer = next(s for s in go_scorers if isinstance(s, GoLintScorer))
+    go_complexity_scorer = next(s for s in go_scorers if isinstance(s, GoComplexityScorer))
+
+    # golangci-lint requires package-level priming before per-file scoring.
+    go_files_by_package: dict[Path, list[Path]] = defaultdict(list)
+    for file_path in source_files:
+        if file_path.suffix.lower() == ".go":
+            go_files_by_package[file_path.parent].append(file_path)
+
+    for package_dir, package_files in go_files_by_package.items():
+        go_lint_scorer.prime_package(package_dir, root, package_files)
 
     scored = []
     excluded_test_chunks = 0
@@ -96,14 +111,15 @@ def scan(path: Path, output_dir: Path, include_tests: bool, languages: set[str])
         suffix = file_path.suffix.lower()
 
         if suffix == ".py":
-            # Python-only scorers (radon/ruff) must not see JS/TS.
             python_lint_scorer.prime_file(file_path, relative)
             file_scorers = python_scorers
         elif suffix in _JS_TS_SUFFIXES:
-            # JS/TS scorers require npm install; let RuntimeError propagate.
             js_lint_scorer.prime_file(file_path, relative)
             js_complexity_scorer.prime_file(file_path, relative)
             file_scorers = js_scorers
+        elif suffix == ".go":
+            go_complexity_scorer.prime_file(file_path, relative)
+            file_scorers = go_scorers
         else:
             continue
 
