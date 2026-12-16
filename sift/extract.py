@@ -41,6 +41,11 @@ def is_test_chunk(chunk: Chunk) -> bool:
         return True
     if basename.endswith("_test.go"):
         return True
+    # JUnit-style: FooTest.java / FooTests.java, or sources under src/test/.
+    if basename.endswith("Test.java") or basename.endswith("Tests.java"):
+        return True
+    if "src/test/" in path.as_posix() or path.as_posix().startswith("src/test/"):
+        return True
 
     function_name = chunk.function_name
     if function_name.startswith("test_"):
@@ -51,6 +56,7 @@ def is_test_chunk(chunk: Chunk) -> bool:
             return True
 
     return False
+
 
 
 def extract_chunks(source: str, file_path: str | Path) -> list[Chunk]:

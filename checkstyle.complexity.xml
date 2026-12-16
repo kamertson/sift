@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<!DOCTYPE module PUBLIC
+    "-//Checkstyle//DTD Checkstyle Configuration 1.3//EN"
+    "https://checkstyle.org/dtds/configuration_1_3.dtd">
+<!--
+  Complexity-only Checkstyle config for Sift.
+
+  max=0 forces every method/constructor to emit its real cyclomatic complexity
+  in the diagnostic message (same threshold-forcing trick as ESLint's complexity
+  rule). The Java complexity scorer parses those values; this config is not used
+  for lint scoring.
+-->
+<module name="Checker">
+  <module name="TreeWalker">
+    <module name="CyclomaticComplexity">
+      <property name="max" value="0"/>
+    </module>
+  </module>
+</module>

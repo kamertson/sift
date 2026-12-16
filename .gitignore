@@ -16,6 +16,9 @@ venv/
 htmlcov/
 node_modules/
 
+# Vendored analysis binaries (download via README instructions)
+vendor/checkstyle/*.jar
+
 # Sift outputs
 out/
 out_*/

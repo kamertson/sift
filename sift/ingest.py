@@ -190,6 +190,7 @@ def _language_suffixes(languages: set[str] | None) -> set[str]:
         "javascript": {".js", ".jsx"},
         "typescript": {".ts", ".tsx"},
         "go": {".go"},
+        "java": {".java"},
     }
     for language in requested:
         suffixes.update(mapping.get(language, set()))

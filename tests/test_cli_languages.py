@@ -12,14 +12,18 @@ from click.testing import CliRunner
 
 from sift.cli import main
 from sift.extract import Chunk
+from sift.scoring.checkstyle_bin import checkstyle_tools_available
 from sift.scoring.complexity_go import GoComplexityScorer
+from sift.scoring.complexity_java import JavaComplexityScorer
 from sift.scoring.eslint_bin import ESLINT_BIN, REPO_ROOT
 from sift.scoring.go_bin import go_tools_available
 from sift.scoring.lint_go import GoLintScorer
+from sift.scoring.lint_java import JavaLintScorer
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "sample_repo_mixed"
 MISSING_ESLINT = REPO_ROOT / "node_modules" / ".bin" / "eslint-does-not-exist"
 GO_TOOLS = go_tools_available()
+JAVA_TOOLS = checkstyle_tools_available()
 
 
 def test_scan_default_python_only_scores_python_only(tmp_path: Path) -> None:
@@ -271,3 +275,105 @@ def test_scan_go_fails_loudly_when_golangci_lint_missing(tmp_path: Path) -> None
 
     assert result.exit_code != 0
     assert "go install" in str(result.exception)
+
+
+@pytest.mark.skipif(not JAVA_TOOLS, reason="Java/Checkstyle not installed (see README)")
+def test_scan_routes_java_scorers_by_language(tmp_path: Path) -> None:
+    """Java scorers score .java chunks only."""
+    repo = tmp_path / "mixed"
+    shutil.copytree(FIXTURES, repo)
+    out = tmp_path / "out"
+
+    scored_by_language: list[tuple[str, set[str]]] = []
+    java_lint_batches: list[list[str]] = []
+    java_complexity_batches: list[list[str]] = []
+
+    real_aggregate = __import__("sift.scoring", fromlist=["aggregate_scores"]).aggregate_scores
+    real_java_lint_prime = JavaLintScorer.prime_files
+    real_java_cc_prime = JavaComplexityScorer.prime_files
+
+    def tracking_aggregate(chunk: Chunk, scorers, weights=None):
+        scorer_names = {type(s).__name__ for s in scorers}
+        scored_by_language.append((chunk.file, scorer_names))
+        if chunk.file.endswith(".java"):
+            assert scorer_names == {"JavaComplexityScorer", "JavaLintScorer"}, (
+                f"Java chunk got wrong scorers: {scorer_names}"
+            )
+        else:
+            raise AssertionError(f"unexpected chunk file in java-only scan: {chunk.file}")
+        return real_aggregate(chunk, scorers, weights)
+
+    with (
+        patch("sift.cli.aggregate_scores", side_effect=tracking_aggregate) as mock_aggregate,
+        patch.object(JavaLintScorer, "prime_files", autospec=True) as mock_java_lint_prime,
+        patch.object(JavaComplexityScorer, "prime_files", autospec=True) as mock_java_cc_prime,
+    ):
+        def tracking_java_lint_prime(self, scan_root: Path, file_paths: list[Path]) -> None:
+            java_lint_batches.append([path.name for path in file_paths])
+            assert all(str(path).endswith(".java") for path in file_paths)
+            return real_java_lint_prime(self, scan_root, file_paths)
+
+        def tracking_java_cc_prime(self, scan_root: Path, file_paths: list[Path]) -> None:
+            java_complexity_batches.append([path.name for path in file_paths])
+            assert all(str(path).endswith(".java") for path in file_paths)
+            return real_java_cc_prime(self, scan_root, file_paths)
+
+        mock_java_lint_prime.side_effect = tracking_java_lint_prime
+        mock_java_cc_prime.side_effect = tracking_java_cc_prime
+
+        result = CliRunner().invoke(
+            main,
+            ["scan", str(repo), "-o", str(out), "--languages", "java"],
+        )
+
+    assert result.exit_code == 0, result.output
+    assert mock_aggregate.call_count == 1
+    assert java_lint_batches == [["MathUtils.java"]]
+    assert java_complexity_batches == [["MathUtils.java"]]
+
+
+
+@pytest.mark.skipif(not JAVA_TOOLS, reason="Java/Checkstyle not installed (see README)")
+def test_scan_scores_java_chunks_in_ranked_dataset(tmp_path: Path) -> None:
+    """Java-only scan end-to-end: chunks land in dataset.jsonl with real scores."""
+    repo = tmp_path / "mixed"
+    shutil.copytree(FIXTURES, repo)
+    out = tmp_path / "out"
+
+    result = CliRunner().invoke(main, ["scan", str(repo), "-o", str(out), "--languages", "java"])
+
+    assert result.exit_code == 0, result.output
+    assert "Scored 1 chunk(s)." in result.output
+
+    records = [
+        json.loads(line)
+        for line in (out / "dataset.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(records) == 1
+    assert records[0]["file"].endswith(".java")
+    assert records[0]["function_name"] == "MathUtils.triple"
+    assert 0.0 <= records[0]["complexity_score"] <= 100.0
+    assert 0.0 <= records[0]["lint_score"] <= 100.0
+    assert 0.0 <= records[0]["final_score"] <= 100.0
+
+
+def test_scan_java_fails_loudly_when_checkstyle_missing(tmp_path: Path) -> None:
+    """Missing Checkstyle must abort the scan with install instructions."""
+    repo = tmp_path / "mixed"
+    shutil.copytree(FIXTURES, repo)
+    out = tmp_path / "out"
+
+    with patch(
+        "sift.scoring.lint_java.require_checkstyle_jar",
+        side_effect=RuntimeError("curl ... checkstyle"),
+    ):
+        result = CliRunner().invoke(
+            main,
+            ["scan", str(repo), "-o", str(out), "--languages", "java"],
+        )
+
+    assert result.exit_code != 0
+    assert "checkstyle" in str(result.exception).lower() or "curl" in str(result.exception)
+
+
